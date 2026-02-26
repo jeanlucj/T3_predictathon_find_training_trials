@@ -1,0 +1,10 @@
+linters: lintr::linters_with_defaults(
+  object_name_linter = lintr::object_name_linter(styles = "snake_case"),
+  line_length_linter = lintr::line_length_linter(100)
+)
+
+exclusions: list(
+  "data",
+  "docs",
+  "output"
+)
