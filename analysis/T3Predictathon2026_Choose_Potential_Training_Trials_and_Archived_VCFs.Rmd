@@ -26,12 +26,10 @@ source(
 wheat_conn <- BrAPI::getBrAPIConnection("T3/Wheat")
 ```
 
-#### Start with metadata from all the phenotyping trials
-NOTE: recreate this metadata file on March 20th or so.  
+#### Start with metadata from all the trials
 
 ```{r Check for metadata}
 # Check if the metadata file is there. If not, create it
-
 if (!file.exists(here::here("data", "All_wheat_trial_metadata.csv"))){
   trials_metadata <- T3BrapiHelpers::getAllTrialMetaData(wheat_conn, "wheat")
   readr::write_csv(trials_metadata,
@@ -40,14 +38,12 @@ if (!file.exists(here::here("data", "All_wheat_trial_metadata.csv"))){
 ```
 
 #### Test genotyping project
-Note: choose_training_trials finds trials based on the accessions listed in
-those trials.  If data for the trial was never uploaded, the trial will be 
-returned even though the trial is not useful.  
 
-You can use this same function for other studies besides the Predictathon trials
-that is, trials that _have_ observations so that you can test whether this
-approach gives good results.  
 ```{r Find and save genotyping project for the test trial}
+study_id <- 10673
+min_primary_germ_common <- 3
+min_secondary_germ_common <- 12
+
 choose_training_trials <- function(study_id,
                                    min_primary_germ_common=3,
                                    min_secondary_germ_common=12){
@@ -158,124 +154,47 @@ trial_names_in_order <- c("2025_AYT_Aurora", "24Crk_AY2-3",
                           "YT_Urb_25", "AWY1_DVPWA_2024", "OHRWW_2025_SPO",
                           "TCAP_2025_MANKS", "STP1_2025_MCG")
 
-# These are the studyDbIds of the Predictathon trials
 predict_trial_vec_Wheat <- c("10673", "10674", "10675", "10676",
                              "10677", "10678", "10679", "10680", "10681")
-
-# Different numbers of accessions in common for primary and secondary trials
-# for the different Predictathon trials just based on what's available
-parameters_to_find_related_trials <- tibble::tibble(
+for_pmap <- tibble::tibble(
   study_id=predict_trial_vec_Wheat,
   min_primary_germ_common=c(3, 3, 4, 3, 3, 6, 6, 4, 3),
   min_secondary_germ_common=c(12, 4, 15, 12, 15, 20, 20, 20, 6))
 
-# It's nice not to use purrr here because it's slow.  I takes ~ 30 minutes per
-# Predictathon trial 
-training_trial_info <- list()
-
-for (i in 1:nrow(parameters_to_find_related_trials)){
-  cat(unlist(parameters_to_find_related_trials[i,]), "\n")
-  training_trial_info[[i]] <- choose_training_trials(
-      study_id=parameters_to_find_related_trials$study_id[i],
-      min_primary_germ_common=
-        parameters_to_find_related_trials$min_primary_germ_common[i],
-      min_secondary_germ_common=
-        parameters_to_find_related_trials$min_secondary_germ_common[i])
-
-  saveRDS(training_trial_info, file=here::here("output", "Training_Trial_Info.rds"))
+# bespoke_training_variable <- list()
+focal_trials_done <- c(1, 2, 3, 4, 5, 6, 7, 8, 9)
+# for (i in setdiff(1:nrow(for_pmap), focal_trials_done)){
+for (i in 5){
+  cat(unlist(for_pmap[i,]), "\n")
+  bespoke_training_variable[[i]] <- choose_training_trials(
+      study_id=for_pmap$study_id[i],
+      min_primary_germ_common=for_pmap$min_primary_germ_common[i],
+      min_secondary_germ_common=for_pmap$min_secondary_germ_common[i])
 }
 
-# Figure out the numbers of trials and accessions in training trial inro
-n_trials_accessions <- sapply(training_trial_info, function(lv){sapply(lv, length)})
+saveRDS(bespoke_training_variable, file=here::here("output", "Training_Trial_Info.rds"))
 
-phenotype_file_names <- purrr::map(training_trial_info, 
-                                   purrr::safely(download_training_trials),
-                                   .progress=TRUE)
+bespoke_training_variable <- purrr::pmap(for_pmap, choose_training_trials)
 
-genotype_file_names <- purrr::map(training_trial_info,
-                                  purrr::safely(download_useful_vcfs),
-                                  .progress=TRUE)
-```
+bespoke_training_trials <- list()
 
-#### For trials that were _not_ downloaded
-Make sure that that happened because they have no yield information as opposed
-to some problem with the database or BrAPI or whatever.  
-
-```{r Double check that trials not in the folder do not have observations}
-files_missing_in_folder <- function(i){
-  study_id <- training_trial_info[[i]]$study_id
-  folder_path <- here::here("data", paste0("study", study_id))
-  files <- list.files(folder_path)
-  file_study_ids <- gsub("primary_phenotypes_", "", files)
-  file_study_ids <- gsub("secondary_phenotypes_", "", file_study_ids)
-  file_study_ids <- gsub(".csv", "", file_study_ids)
-  training_trials <- union(training_trial_info[[i]]$primary_study_db_ids,
-                           training_trial_info[[i]]$secondary_study_db_ids) |> 
-    as.character()
-  return(setdiff(training_trials, file_study_ids))
-}
-
-files_missing <- lapply(1:9, files_missing_in_folder)
-
-# This function just looks to see if a trial has yield observations
-check_missing_files <- function(study_id){
-  yield_phenotypes <- wheat_conn$search(
-    "observations", 
-    body=list(studyDbIds=c(study_id),
-              observationVariableDbIds=c(84527)))$combined_data |>
-    purrr::map(function(sl){ sl$season <- sl$season[[1]]; sl}) |>
-    dplyr::bind_rows()
-  return(nrow(yield_phenotypes))
-}
-
-for (i in 1:9){
-  tst <- purrr::map(files_missing[[i]],
-                    purrr::safely(check_missing_files),
-                    .progress=TRUE)
-  tst <- tst |> sapply(function(sl) return(sl$result)) |> unlist()
-  
-  # This number should match the difference between the numbers of trials
-  # in n_trials_accessions and the number of trials that were downloaded
-  print(sum(tst == 0))
-  print(which(tst > 0))
-}
-```
-
-#### The observations from the trials were saved to a data folder
-But we still need the trial metadata
-
-```{r Get and save training trial metadata}
-training_trial_metadata <- list()
 for (study_id in predict_trial_vec_Wheat){
   cat(study_id, "\n")
-  folder_path <- here::here("data", paste0("study", study_id))
-  files <- list.files(folder_path)
-  file_study_ids <- gsub("primary_phenotypes_", "", files)
-  file_study_ids <- gsub("secondary_phenotypes_", "", file_study_ids)
-  file_study_ids <- gsub(".csv", "", file_study_ids)
-  
-  file_study_ids <- file_study_ids[!is.na(file_study_ids)]
-  trial_metadata <- T3BrapiHelpers::getTrialMetaDataFromTrialVec(file_study_ids,
-                                                                 wheat_conn)
-  trial_lat_long <- T3BrapiHelpers::getLatLongElevFromLocationVec(
-    trial_metadata$location_name, wheat_conn, id_or_name="name")
-  trial_metadata <- merge(trial_metadata, trial_lat_long) |> 
-    dplyr::select(study_name, study_db_id, program_name, study_type, 
-                  location_name, location_db_id, 
-                  latitude, longitude, elevation,
-                  start_date, end_date, experimental_design)
-  
-  training_trial_metadata[[which(predict_trial_vec_Wheat == study_id)]] <- trial_metadata
-  
-  # Make sure the subdirectory is there
-  subdir <- here::here("data", paste0("study", study_id))
-  if (!dir.exists(subdir)) dir.create(subdir)
-
-  # This prefix targets the download to the specific folder
-  file_name <- here::here(
-    "data",
-    paste0("study", study_id, "/training_trial_metadata_for_", study_id, ".csv"))
-  
-  readr::write_csv(trial_metadata, file = file_name)
+  bespoke_training_trials <- c(bespoke_training_trials,
+                               list(choose_training_trials(study_id)))
 }
+
+bespoke_10679 <- choose_training_trials(10679)
+bespoke_10680 <- choose_training_trials(10680)
+bespoke_10681 <- choose_training_trials(10681)
+
+n_trials_accessions <- sapply(bespoke_training_trials, function(lv){sapply(lv, length)})
+
+study_info <- lapply(predict_trial_vec_Wheat, choose_training_trials)
+
+saveRDS(study_info, file=here::here("output", "Study_info_no_V2.rds"))
+t2 <- lapply(study_info, FUN=function(sl) return(sl[-1]))
+t3_no_V2 <- t2 |> dplyr::bind_rows()
+View(t3_no_V2)
 ```
+

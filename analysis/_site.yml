@@ -1,7 +1,7 @@
-name: "T3_predictathon_scripts"
+name: "T3_predictathon_find_training_trials"
 output_dir: ../docs
 navbar:
-  title: "T3_predictathon_scripts"
+  title: "T3_predictathon_find_training_trials"
   left:
   - text: Home
     href: index.html
